@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>画像ピアノ式・音MADメーカー完全版</title>
+    <style>
+        body { font-family: sans-serif; background: #222; color: white; text-align: center; margin: 0; padding: 20px; }
+        .controls { background: #333; padding: 15px; border-radius: 15px; margin-bottom: 20px; display: inline-block; border: 1px solid #444; }
+        
+        .piano-container {
+            position: relative;
+            display: inline-block;
+            margin-top: 10px;
+            user-select: none;
+            background: #000;
+            min-width: 300px;
+            min-height: 100px;
+        }
+
+        #piano-img {
+            display: block;
+            max-width: 1000px;
+            height: auto;
+        }
+
+        /* 鍵盤の当たり判定（透明なボタン） */
+        .key-trigger {
+            position: absolute;
+            cursor: pointer;
+            opacity: 0; 
+            background: cyan;
+        }
+        /* デバッグ用：↓の 0 を 0.3 にすると、ボタンがどこにあるか見えます */
+        .key-trigger:hover { opacity: 0.1; }
+        .key-trigger:active { opacity: 0.5; background: #00ffff; }
+
+        button { padding: 10px 15px; cursor: pointer; border-radius: 5px; border: none; font-weight: bold; margin: 5px; transition: 0.2s; }
+        .record-btn { background: #ff4757; color: white; }
+        .record-btn.recording { background: #2f3542; animation: blink 1s infinite; }
+        .upload-btn { background: #2ed573; color: white; }
+        .img-btn { background: #ffa502; color: white; }
+        
+        @keyframes blink { 0% { opacity: 1; } 50% { opacity: 0.5; } 100% { opacity: 1; } }
+        #status { margin-top: 10px; color: #aaa; font-size: 0.9rem; }
+        .step-box { font-size: 0.8rem; margin-bottom: 10px; color: #00d1ff; }
+    </style>
+</head>
+<body>
+
+    <h2>音MADピアノメーカー</h2>
+
+    <div class="controls">
+        <div class="step-box">STEP 1: ピアノ画像を選ぶ</div>
+        <input type="file" id="imgInput" accept="image/*" style="display:none">
+        <button class="img-btn" onclick="document.getElementById('imgInput').click()">🖼️ ピアノ画像を読み込む</button>
+        
+        <hr style="border: 0.5px solid #444; margin: 15px 0;">
+        
+        <div class="step-box">STEP 2: 音を入れる</div>
+        <input type="file" id="fileInput" accept="audio/*" style="display:none">
+        <button class="upload-btn" onclick="document.getElementById('fileInput').click()">📁 音声ファイル</button>
+        <button id="recordBtn" class="record-btn">🎤 声を録音</button>
+        
+        <div id="status">画像を読み込んでください</div>
+    </div>
+
+    <br>
+
+    <div class="piano-container" id="pianoContainer">
+        <img id="piano-img" src="" alt="ここに画像をアップロードしてください">
+    </div>
+
+<script>
+    let audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    let audioBuffer = null;
+    let mediaRecorder;
+    let audioChunks = [];
+
+    // --- 画像読み込み処理 ---
+    const imgInput = document.getElementById('imgInput');
+    const pianoImg = document.getElementById('piano-img');
+    const container = document.getElementById('pianoContainer');
+
+    imgInput.onchange = (e) => {
+        const file = e.target.files[0];
+        if (file) {
+            const reader = new FileReader();
+            reader.onload = (event) => {
+                pianoImg.src = event.target.result;
+                document.getElementById('status').textContent = "次に音声を読み込んでください";
+                // 画像が読み込まれたら鍵盤を配置
+                createKeys();
+            };
+            reader.readAsDataURL(file);
+        }
+    };
+
+    // --- 鍵盤の配置設定 ---
+    const whiteKeys = 21;
+    const whiteKeySteps = [-12, -10, -8, -7, -5, -3, -1, 0, 2, 4, 5, 7, 9, 11, 12, 14, 16, 17, 19, 21, 23];
+    const blackKeySteps = [
+        {left: 3.2, step: -11}, {left: 7.8, step: -9}, {left: 17.5, step: -6}, {left: 22.2, step: -4}, {left: 26.8, step: -2},
+        {left: 36.5, step: 1}, {left: 41.2, step: 3}, {left: 50.8, step: 6}, {left: 55.5, step: 8}, {left: 60.1, step: 10},
+        {left: 69.8, step: 13}, {left: 74.5, step: 15}, {left: 84.1, step: 18}, {left: 88.8, step: 20}, {left: 93.4, step: 22}
+    ];
+
+    function createKeys() {
+        // すでにボタンがあれば削除
+        const oldKeys = container.querySelectorAll('.key-trigger');
+        oldKeys.forEach(k => k.remove());
+
+        // 白鍵
+        for (let i = 0; i < whiteKeys; i++) {
+            const k = document.createElement('div');
+            k.className = 'key-trigger';
+            k.style.width = (100 / whiteKeys) + '%';
+            k.style.height = '100%';
+            k.style.left = (i * (100 / whiteKeys)) + '%';
+            k.style.top = '0';
+            k.style.zIndex = '1';
+            k.onclick = () => playNote(whiteKeySteps[i]);
+            container.appendChild(k);
+        }
+        // 黒鍵
+        blackKeySteps.forEach(bk => {
+            const k = document.createElement('div');
+            k.className = 'key-trigger';
+            k.style.width = '3.2%';
+            k.style.height = '60%';
+            k.style.left = bk.left + '%';
+            k.style.top = '0';
+            k.style.zIndex = '2';
+            k.onclick = () => playNote(bk.step);
+            container.appendChild(k);
+        });
+    }
+
+    // --- 音声処理 ---
+    async function loadAudio(data) {
+        audioBuffer = await audioCtx.decodeAudioData(data);
+        document.getElementById('status').textContent = "準備完了！鍵盤をクリックして演奏！";
+    }
+
+    document.getElementById('fileInput').onchange = async (e) => {
+        const file = e.target.files[0];
+        if (file) {
+            const arrayBuffer = await file.arrayBuffer();
+            loadAudio(arrayBuffer);
+        }
+    };
+
+    const recordBtn = document.getElementById('recordBtn');
+    recordBtn.onclick = async () => {
+        if (mediaRecorder && mediaRecorder.state === "recording") {
+            mediaRecorder.stop();
+            recordBtn.textContent = "🎤 声を録音";
+            recordBtn.classList.remove('recording');
+        } else {
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                mediaRecorder = new MediaRecorder(stream);
+                audioChunks = [];
+                mediaRecorder.ondataavailable = e => audioChunks.push(e.data);
+                mediaRecorder.onstop = async () => {
+                    const blob = new Blob(audioChunks);
+                    const arrayBuffer = await blob.arrayBuffer();
+                    loadAudio(arrayBuffer);
+                };
+                mediaRecorder.start();
+                recordBtn.textContent = "⏹ 録音停止";
+                recordBtn.classList.add('recording');
+                document.getElementById('status').textContent = "録音中...";
+            } catch (err) {
+                alert("マイクの使用を許可してください。");
+            }
+        }
+    };
+
+    function playNote(semitone) {
+        if (!audioBuffer) {
+            alert("先に音声を読み込むか録音してください！");
+            return;
+        }
+        // AudioContextの再開（ブラウザ制限対策）
+        if (audioCtx.state === 'suspended') audioCtx.resume();
+
+        const source = audioCtx.createBufferSource();
+        source.buffer = audioBuffer;
+        source.playbackRate.value = Math.pow(2, semitone / 12);
+        source.connect(audioCtx.destination);
+        source.start();
+    }
+</script>
+</body>
+</html>
